@@ -1,127 +1,118 @@
-          archive="$GITHUB_WORKSPACE/WicketVerse-Android-Project.zip"
-          if [[ ! -f "$archive" ]]; then
-            echo "ERROR: WicketVerse-Android-Project.zip was not found in the repository root." >&2
-            echo "Upload/replace that exact file at the repository root." >&2
-            exit 1
-          fi
-
-          echo "Archive size: $(du -h "$archive" | cut -f1)"
-          sha256sum "$archive" | tee "$RUNNER_TEMP/wicketverse-archive-sha256.txt"
-          unzip -tq "$archive"
-
-          extract_dir="$RUNNER_TEMP/wicketverse-extracted"
-          mkdir -p "$extract_dir"
-          unzip -q "$archive" -d "$extract_dir"
-
-          mapfile -t settings_files < <(
-            find "$extract_dir" -type f \
-              \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) \
-              -not -path '*/.gradle/*' -print
-          )
-
-          if [[ ${#settings_files[@]} -ne 1 ]]; then
-            echo "ERROR: Expected exactly one Gradle settings file in the ZIP; found ${#settings_files[@]}." >&2
-            printf '%s\n' "${settings_files[@]}" >&2
-            exit 1
-          fi
-
-          project_dir="$(dirname "${settings_files[0]}")"
-          if [[ ! -f "$project_dir/app/build.gradle.kts" && ! -f "$project_dir/app/build.gradle" ]]; then
-            echo "ERROR: Gradle settings were found, but there is no Android app module at app/." >&2
-            echo "Detected project root: $project_dir" >&2
-            exit 1
-          fi
-          if [[ ! -f "$project_dir/build.gradle.kts" && ! -f "$project_dir/build.gradle" ]]; then
-            echo "ERROR: Root Gradle build file is missing from the extracted project." >&2
-            exit 1
-          fi
-
-          echo "PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
-          echo "Detected project root: $project_dir"
-          {
-            echo '## WicketVerse source archive'
-            echo ''
-            echo "- Archive: \`WicketVerse-Android-Project.zip\`"
-            echo "- SHA-256: \`$(sha256sum "$archive" | cut -d ' ' -f1)\`"
-            echo "- Extracted project: \`$project_dir\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Set up JDK 17
-        if: ${{ steps.extract-project.outcome == 'success' }}
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Android SDK
-        if: ${{ steps.extract-project.outcome == 'success' }}
-        id: android-sdk
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK Platform 36 and Build Tools
-        if: ${{ steps.extract-project.outcome == 'success' }}
-        id: install-android-sdk
-        shell: bash
-        run: |
-          set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "platform-tools"
-
-      # The project pins Android Gradle Plugin 8.13.2, which uses Gradle 8.13.
-      - name: Set up Gradle 8.13
-        if: ${{ steps.extract-project.outcome == 'success' }}
-        id: setup-gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
-      - name: Run JVM unit tests
-        id: unit-tests
-        if: ${{ steps.extract-project.outcome == 'success' && steps.install-android-sdk.outcome == 'success' && steps.setup-gradle.outcome == 'success' }}
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle --no-daemon :app:testDebugUnitTest
+      - name: Run standalone cricket-engine regression checks
+        if: ${{ steps.extract.outcome == 'success' && steps.setup_gradle.outcome == 'success' }}
+        id: core_tests
+        working-directory: ${{ steps.extract.outputs.project_dir }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "tools/WicketVerseCoreTests.jar" ]]; then
+            java -jar tools/WicketVerseCoreTests.jar
+          else
+            echo "Standalone test JAR not present; Gradle unit tests will still run."
+          fi
 
-      # Always attempt the APK build after setup, even if unit tests failed.
+      - name: Run Android unit tests
+        if: ${{ steps.extract.outcome == 'success' && steps.setup_gradle.outcome == 'success' }}
+        id: unit_tests
+        working-directory: ${{ steps.extract.outputs.project_dir }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace :app:testDebugUnitTest
+
+      # Do not let a failing test step prevent an APK build attempt.
       - name: Assemble debug APK
-        id: assemble-apk
-        if: ${{ always() && steps.extract-project.outcome == 'success' && steps.install-android-sdk.outcome == 'success' && steps.setup-gradle.outcome == 'success' }}
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle --no-daemon :app:assembleDebug
+        if: ${{ always() && steps.extract.outcome == 'success' && steps.install_android_sdk.outcome == 'success' && steps.setup_gradle.outcome == 'success' }}
+        id: apk_build
+        working-directory: ${{ steps.extract.outputs.project_dir }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace :app:assembleDebug
+
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [[ ! -f "$APK_PATH" ]]; then
+            echo "ERROR: APK was not found at the expected path: $APK_PATH"
+            find app/build/outputs -maxdepth 6 -type f -print 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "APK successfully built: $APK_PATH"
+          ls -lh "$APK_PATH"
+          sha256sum "$APK_PATH" | tee "$RUNNER_TEMP/wicketverse-apk-sha256.txt"
 
       - name: Upload debug APK
-        if: ${{ always() && steps.extract-project.outcome == 'success' }}
+        if: ${{ always() && steps.apk_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: WicketVerse-debug-apk
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: warn
+          path: ${{ steps.extract.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
           retention-days: 14
 
-      - name: Upload unit-test reports
-        if: ${{ always() && steps.extract-project.outcome == 'success' }}
+      - name: Upload test reports and checksums
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: WicketVerse-unit-test-reports
-          path: ${{ env.PROJECT_DIR }}/app/build/reports/tests/testDebugUnitTest/
+          name: WicketVerse-build-reports
+          path: |
+            ${{ steps.extract.outputs.project_dir }}/app/build/reports/tests/testDebugUnitTest/**
+            ${{ runner.temp }}/wicketverse-archive-sha256.txt
+            ${{ runner.temp }}/wicketverse-apk-sha256.txt
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14
 
-      - name: Build summary
+      - name: Write build summary
         if: always()
         shell: bash
+        env:
+          EXTRACT_RESULT: ${{ steps.extract.outcome }}
+          CORE_TEST_RESULT: ${{ steps.core_tests.outcome }}
+          UNIT_TEST_RESULT: ${{ steps.unit_tests.outcome }}
+          APK_BUILD_RESULT: ${{ steps.apk_build.outcome }}
         run: |
           {
-            echo '## Build result'
+            echo '## WicketVerse build summary'
             echo ''
-            echo "- Archive extraction: ${{ steps.extract-project.outcome }}"
-            echo "- Unit tests: ${{ steps.unit-tests.outcome }}"
-            echo "- APK assembly: ${{ steps.assemble-apk.outcome }}"
+            echo "- Archive: $PROJECT_ARCHIVE"
+            echo "- Extraction: $EXTRACT_RESULT"
+            echo "- Standalone engine checks: $CORE_TEST_RESULT"
+            echo "- Android unit tests: $UNIT_TEST_RESULT"
+            echo "- APK assembly: $APK_BUILD_RESULT"
             if [[ -n "${PROJECT_DIR:-}" && -f "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" ]]; then
-              echo '- APK: generated and uploaded as `WicketVerse-debug-apk`'
+              echo '- APK: generated; download the WicketVerse-debug-apk artifact.'
             else
-              echo '- APK: not generated; inspect the failed step logs'
+              echo '- APK: not generated; inspect the failed step logs.'
             fi
-          } >> "$GITHUB_STEP_SUMMA
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail workflow if verification or APK assembly failed
+        if: always()
+        shell: bash
+        env:
+          EXTRACT_RESULT: ${{ steps.extract.outcome }}
+          CORE_TEST_RESULT: ${{ steps.core_tests.outcome }}
+          UNIT_TEST_RESULT: ${{ steps.unit_tests.outcome }}
+          APK_BUILD_RESULT: ${{ steps.apk_build.outcome }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for result in "$EXTRACT_RESULT" "$CORE_TEST_RESULT" "$UNIT_TEST_RESULT" "$APK_BUILD_RESULT"; do
+            if [[ "$result" != "success" ]]; then
+              failed=1
+            fi
+          done
+
+          if [[ "$failed" -ne 0 ]]; then
+            echo "At least one verification/build stage failed. Check the job logs and reports."
+            exit 1
+          fi
+
+          echo "All checks passed and the debug APK was assembled."
