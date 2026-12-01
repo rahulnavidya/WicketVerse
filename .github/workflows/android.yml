@@ -1,0 +1,66 @@
+            echo "Detected project root: $project_dir" >&2
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
+          echo "project_dir=$project_dir" >> "$GITHUB_OUTPUT"
+          echo "WicketVerse project detected at: $project_dir"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        id: android-sdk
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licences and install packages
+        id: install-android-sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "platform-tools"
+
+      - name: Set up Gradle 8.13
+        id: setup-gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Run JVM unit tests
+        id: unit-tests
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle --no-daemon :app:testDebugUnitTest
+
+      # Attempt the APK build even if tests fail. The workflow will still
+      # report failure if the test step failed, but a buildable APK can be
+      # collected for diagnosis where possible.
+      - name: Assemble debug APK
+        id: assemble-apk
+        if: ${{ always() && steps.extract-project.outcome == 'success' && steps.android-sdk.outcome == 'success' && steps.install-android-sdk.outcome == 'success' && steps.setup-gradle.outcome == 'success' }}
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Upload debug APK
+        if: ${{ always() && steps.extract-project.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: WicketVerse-debug-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload unit-test reports
+        if: ${{ always() && steps.extract-project.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: WicketVerse-unit-test-reports
+          path: ${{ env.PROJECT_DIR }}/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
