@@ -1,3 +1,4 @@
+
 name: WicketVerse Android APK
 
 on:
@@ -41,8 +42,7 @@ jobs:
           archive="$GITHUB_WORKSPACE/$PROJECT_ARCHIVE"
 
           if [[ ! -f "$archive" ]]; then
-            echo "ERROR: '$PROJECT_ARCHIVE' was not found in the repository root."
-            echo "This workflow intentionally targets the newer '(1)' ZIP."
+            echo "ERROR: '$PROJECT_ARCHIVE' was not found."
             ls -lah "$GITHUB_WORKSPACE"
             exit 1
           fi
@@ -62,7 +62,7 @@ jobs:
           )
 
           if [[ ${#settings_files[@]} -ne 1 ]]; then
-            echo "ERROR: Expected one Gradle settings file; found ${#settings_files[@]}."
+            echo "ERROR: Expected one Gradle settings file."
             printf '%s\n' "${settings_files[@]}"
             exit 1
           fi
@@ -70,12 +70,12 @@ jobs:
           project_dir="$(dirname "${settings_files[0]}")"
 
           if [[ ! -f "$project_dir/app/build.gradle.kts" && ! -f "$project_dir/app/build.gradle" ]]; then
-            echo "ERROR: No Android app module found at '$project_dir/app'."
+            echo "ERROR: Android app module missing."
             exit 1
           fi
 
           if [[ ! -f "$project_dir/gradlew" ]]; then
-            echo "ERROR: Project bootstrap script 'gradlew' is missing."
+            echo "ERROR: Gradle bootstrap script missing."
             exit 1
           fi
 
@@ -92,10 +92,10 @@ jobs:
             echo ''
             echo "- Archive: $PROJECT_ARCHIVE"
             echo "- SHA-256: $(sha256sum "$archive" | cut -d ' ' -f1)"
-            echo "- Gradle project root: $project_dir"
+            echo "- Project root: $project_dir"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upgrade extracted project for Compose 1.13 and Android API 37
+      - name: Upgrade project for Android API 37.0
         id: toolchain
         working-directory: ${{ steps.project.outputs.project_dir }}
         shell: bash
@@ -107,30 +107,35 @@ jobs:
 
           root = Path.cwd()
 
-          def replace_exact(relative_path: str, old: str, new: str, expected: int = 1) -> None:
+          def replace_exact(relative_path, old, new, expected=1):
               path = root / relative_path
 
               if not path.is_file():
-                  raise SystemExit(f"Required project file is missing: {relative_path}")
+                  raise SystemExit(f"Missing file: {relative_path}")
 
               content = path.read_text(encoding="utf-8")
               count = content.count(old)
 
               if count != expected:
                   raise SystemExit(
-                      f"Unexpected contents in {relative_path}: "
-                      f"expected {expected} occurrence(s) of {old!r}, found {count}."
+                      f"{relative_path}: expected {expected} occurrence(s), found {count}."
                   )
 
-              path.write_text(content.replace(old, new), encoding="utf-8")
-              print(f"Patched {relative_path}: {old!r} -> {new!r}")
+              path.write_text(
+                  content.replace(old, new),
+                  encoding="utf-8"
+              )
 
+              print(f"Patched: {relative_path}")
+
+          # Android Gradle Plugin
           replace_exact(
               "build.gradle.kts",
               'id("com.android.application") version "8.13.2" apply false',
               'id("com.android.application") version "9.1.1" apply false',
           )
 
+          # Kotlin Android and Compose plugins
           replace_exact(
               "build.gradle.kts",
               'version "2.3.21" apply false',
@@ -138,12 +143,18 @@ jobs:
               expected=2,
           )
 
+          # Android API 37.0 minor-level compile SDK.
           replace_exact(
               "app/build.gradle.kts",
               "compileSdk = 36",
-              "compileSdk = 37",
+              """compileSdk {
+                  version = release(37) {
+                      minorApiLevel = 0
+                  }
+              }""",
           )
 
+          # Custom Gradle bootstrap scripts
           replace_exact(
               "gradlew",
               "GRADLE_VERSION=8.13",
@@ -156,10 +167,11 @@ jobs:
               'set "GRADLE_VERSION=9.3.1"',
           )
 
+          # Temporary compatibility settings for AGP 9.
           properties = root / "gradle.properties"
 
           if not properties.is_file():
-              raise SystemExit("Required project file is missing: gradle.properties")
+              raise SystemExit("gradle.properties is missing.")
 
           props = properties.read_text(encoding="utf-8")
 
@@ -171,24 +183,24 @@ jobs:
                   line for line in props.splitlines()
                   if not line.startswith(key + "=")
               ]
+
               lines.append(f"{key}={value}")
               props = "\n".join(lines).rstrip() + "\n"
 
           properties.write_text(props, encoding="utf-8")
 
-          print("Patched gradle.properties for AGP 9 compatibility.")
-
+          # Keep Windows build helper aligned with the API 37.0 package.
           build_script = root / "build.ps1"
 
           if build_script.is_file():
               content = build_script.read_text(encoding="utf-8")
               content = content.replace(
                   r"platforms\android-36\android.jar",
-                  r"platforms\android-37\android.jar"
+                  r"platforms\android-37.0\android.jar"
               )
               content = content.replace(
                   "Android SDK Platform 36",
-                  "Android SDK Platform 37"
+                  "Android SDK Platform 37.0"
               )
               build_script.write_text(content, encoding="utf-8")
 
@@ -198,24 +210,25 @@ jobs:
               content = readme.read_text(encoding="utf-8")
               content = content.replace(
                   "Android SDK Platform 36",
-                  "Android SDK Platform 37"
+                  "Android SDK Platform 37.0"
               )
-              content = content.replace("Gradle 8.13", "Gradle 9.3.1")
+              content = content.replace(
+                  "Gradle 8.13",
+                  "Gradle 9.3.1"
+              )
               readme.write_text(content, encoding="utf-8")
 
-          print(
-              "Toolchain alignment complete: "
-              "AGP 9.1.1, Kotlin 2.4.21, "
-              "Gradle 9.3.1, compileSdk 37."
-          )
+          print("Toolchain patch complete.")
+          print("AGP: 9.1.1")
+          print("Kotlin: 2.4.21")
+          print("Gradle: 9.3.1")
+          print("Compile SDK: API 37.0")
           PYTHON
 
           grep -n 'com.android.application.*9.1.1' build.gradle.kts
           grep -n '2.4.21' build.gradle.kts
-          grep -n 'compileSdk = 37' app/build.gradle.kts
+          grep -n -A4 'compileSdk {' app/build.gradle.kts
           grep -n 'GRADLE_VERSION=9.3.1' gradlew
-          grep -n 'android.builtInKotlin=false' gradle.properties
-          grep -n 'android.newDsl=false' gradle.properties
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -226,22 +239,34 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK 37 packages
+      - name: Install Android SDK 37.0
         id: android_packages
         shell: bash
         run: |
           set -euo pipefail
 
-          yes | sdkmanager --licenses >/dev/null || true
+          # setup-android already accepts SDK licences.
 
+          echo "Checking Android API 37.0 availability..."
+
+          sdkmanager --list | grep -E 'platforms;android-37\.0([[:space:]]|$)' || {
+            echo "ERROR: API 37.0 package unavailable."
+            sdkmanager --list | grep -E 'platforms;android-3[0-9]' || true
+            exit 1
+          }
+
+          # IMPORTANT: The package identifier includes .0.
           sdkmanager --install \
-            'platform-tools' \
-            'platforms;android-37' \
+            'platforms;android-37.0' \
             'build-tools;36.0.0'
+
+          test -f "$ANDROID_HOME/platforms/android-37.0/android.jar"
 
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$PROJECT_DIR/local.properties"
 
-      - name: Run standalone cricket-engine checks
+          echo "Android SDK API 37.0 installed successfully."
+
+      - name: Run standalone cricket engine tests
         id: engine_tests
         working-directory: ${{ steps.project.outputs.project_dir }}
         continue-on-error: true
@@ -249,10 +274,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ -f 'tools/WicketVerseCoreTests.jar' ]]; then
-            java -jar 'tools/WicketVerseCoreTests.jar'
+          if [[ -f tools/WicketVerseCoreTests.jar ]]; then
+            java -jar tools/WicketVerseCoreTests.jar
           else
-            echo 'ERROR: Expected tools/WicketVerseCoreTests.jar was not found.'
+            echo "ERROR: Core test JAR missing."
             exit 1
           fi
 
@@ -277,17 +302,19 @@ jobs:
 
           ./gradlew --no-daemon --stacktrace :app:assembleDebug
 
-          apk_path='app/build/outputs/apk/debug/app-debug.apk'
+          apk_path="app/build/outputs/apk/debug/app-debug.apk"
 
           if [[ ! -f "$apk_path" ]]; then
-            echo "ERROR: APK not found at '$apk_path'."
-            find app/build/outputs -maxdepth 6 -type f -print 2>/dev/null || true
+            echo "ERROR: APK was not generated."
+            find app/build/outputs -type f -print 2>/dev/null || true
             exit 1
           fi
 
-          echo "APK generated: $apk_path"
+          echo "APK generated successfully."
           ls -lh "$apk_path"
-          sha256sum "$apk_path" | tee "$RUNNER_TEMP/wicketverse-apk-sha256.txt"
+
+          sha256sum "$apk_path" \
+            | tee "$RUNNER_TEMP/wicketverse-apk-sha256.txt"
 
       - name: Upload debug APK
         if: ${{ always() && steps.apk_build.outcome == 'success' }}
@@ -298,7 +325,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload test reports and checksums
+      - name: Upload build reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -322,24 +349,26 @@ jobs:
           APK_RESULT: ${{ steps.apk_build.outcome }}
         run: |
           {
-            echo '## WicketVerse build summary'
-            echo ''
+            echo "## WicketVerse build summary"
+            echo ""
             echo "- Archive: $PROJECT_ARCHIVE"
             echo "- Extraction: $PROJECT_RESULT"
-            echo "- Android SDK setup (API 37): $SDK_RESULT"
-            echo "- Android toolchain compatibility patch: $TOOLCHAIN_RESULT"
-            echo "- Standalone cricket-engine checks: $ENGINE_RESULT"
+            echo "- SDK API 37.0: $SDK_RESULT"
+            echo "- Toolchain patch: $TOOLCHAIN_RESULT"
+            echo "- Cricket engine tests: $ENGINE_RESULT"
             echo "- Android unit tests: $UNIT_RESULT"
             echo "- APK assembly: $APK_RESULT"
 
             if [[ -n "${PROJECT_DIR:-}" && -f "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" ]]; then
-              echo '- APK: generated; download the WicketVerse-debug-apk artifact.'
+              echo ""
+              echo "**APK generated. Download WicketVerse-debug-apk from Artifacts.**"
             else
-              echo '- APK: not generated; inspect the failed step logs.'
+              echo ""
+              echo "APK not generated. Inspect the failed step logs."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Mark run failed if a required stage failed
+      - name: Check final build status
         if: always()
         shell: bash
         env:
@@ -357,24 +386,31 @@ jobs:
           declare -A results=(
             [project-extraction]="$PROJECT_RESULT"
             [android-sdk-install]="$SDK_RESULT"
-            [android-toolchain-upgrade]="$TOOLCHAIN_RESULT"
-            [standalone-engine-tests]="$ENGINE_RESULT"
+            [toolchain-patch]="$TOOLCHAIN_RESULT"
+            [cricket-engine-tests]="$ENGINE_RESULT"
             [android-unit-tests]="$UNIT_RESULT"
             [apk-assembly]="$APK_RESULT"
           )
 
-          for stage in project-extraction android-sdk-install android-toolchain-upgrade standalone-engine-tests android-unit-tests apk-assembly; do
+          for stage in \
+            project-extraction \
+            android-sdk-install \
+            toolchain-patch \
+            cricket-engine-tests \
+            android-unit-tests \
+            apk-assembly
+          do
             result="${results[$stage]}"
             echo "$stage: ${result:-not-run}"
 
-            if [[ "$result" != 'success' ]]; then
+            if [[ "$result" != "success" ]]; then
               failed=1
             fi
           done
 
           if [[ "$failed" -ne 0 ]]; then
-            echo 'At least one required verification/build stage failed. Inspect the individual step logs.'
+            echo "One or more required stages failed."
             exit 1
           fi
 
-          echo 'All verification stages passed and the debug APK was assembled.'
+          echo "All checks passed. Debug APK assembled successfully."
